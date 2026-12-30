@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Live AR Camera Filters</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #09090b;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #outputCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .mirror-x { transform: scaleX(-1); }
+
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+    .pulse-dot { animation: pulseDot 1.2s ease-in-out infinite; }
+
+    @keyframes flashAnim {
+      0% { opacity: 0.9; }
+      100% { opacity: 0; }
+    }
+    .flash-active { animation: flashAnim 0.35s ease-out forwards; }
+
+    .preset-btn.active {
+      background: linear-gradient(135deg, #fde68a 0%, #fda4af 100%);
+      color: #18181b;
+      border-color: rgba(255, 255, 255, 0.75);
+      box-shadow: 0 4px 14px rgba(253, 164, 175, 0.4);
+    }
+
+    .overlay-btn.active {
+      background: linear-gradient(135deg, #f9a8d4 0%, #c084fc 100%);
+      color: #18181b;
+      border-color: rgba(255, 255, 255, 0.7);
+      box-shadow: 0 4px 14px rgba(192, 132, 252, 0.4);
+    }
+
+    .cat-tab.active {
+      background: rgba(255, 255, 255, 0.95);
+      color: #09090b;
+    }
+  </style>
+</head>
+<body class="bg-zinc-950 text-white select-none">
+
+  <video id="cameraVideo" autoplay playsinline muted class="hidden"></video>
+  <canvas id="outputCanvas" class="mirror-x"></canvas>
+  <div id="flashOverlay" class="fixed inset-0 bg-white pointer-events-none opacity-0 z-50"></div>
+
+  <!-- Top Bar -->
+  <div class="fixed top-4 left-4 right-4 z-30 flex items-center justify-between gap-2 pointer-events-none">
+    <button id="flipBtn" title="Switch Camera" class="pointer-events-auto flex items-center justify-center w-11 h-11 rounded-full bg-zinc-900/70 backdrop-blur-xl border border-white/15 text-white shadow-lg active:scale-90 transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+      </svg>
+    </button>
+
+    <div id="statusPill" class="flex items-center gap-2 px-4 py-2 rounded-full bg-zinc-900/75 backdrop-blur-md border border-white/10 shadow-lg transition-all duration-300 max-w-[60vw]">
+      <span id="statusDot" class="w-2.5 h-2.5 rounded-full bg-amber-400 pulse-dot shrink-0"></span>
+      <span id="statusText" class="text-xs font-medium text-zinc-100 truncate">Starting camera...</span>
+    </div>
+
+    <button id="resetBtn" title="Reset Filters" class="pointer-events-auto flex items-center justify-center px-3.5 h-11 rounded-full bg-zinc-900/70 backdrop-blur-xl border border-white/15 text-xs font-semibold text-zinc-100 shadow-lg active:scale-90 transition">
+      ✕ Reset
+    </button>
+  </div>
+
+  <!-- Error Card -->
+  <div id="errorCard" class="hidden fixed inset-0 z-40 flex items-center justify-center p-6 bg-zinc-950/90 backdrop-blur-sm">
+    <div class="w-full max-w-sm rounded-3xl bg-zinc-900 border border-white/10 p-6 text-center shadow-2xl">
+      <div class="w-12 h-12 mx-auto mb-4 rounded-2xl bg-rose-500/15 text-rose-400 flex items-center justify-center text-2xl">📷</div>
+      <h2 class="text-lg font-semibold text-white mb-2">Camera Access Needed</h2>
+      <p id="errorMessage" class="text-sm text-zinc-400 mb-5 leading-relaxed">
+        Please allow camera permission to use live AR filters.
+      </p>
+      <button id="retryBtn" class="w-full py-3 px-4 rounded-2xl bg-white text-zinc-950 font-semibold text-sm active:scale-95 transition">
+        Try Again
+      </button>
+    </div>
+  </div>
+
+  <!-- Bottom Floating Controls -->
+  <div class="fixed bottom-4 left-0 right-0 z-30 flex flex-col items-center gap-2.5 px-3">
+    <!-- Category Tabs -->
+    <div class="flex items-center gap-1.5 p-1 rounded-full bg-zinc-900/75 backdrop-blur-xl border border-white/10">
+      <button data-tab="beauty" class="cat-tab active px-3.5 py-1 rounded-full text-[11px] font-semibold text-zinc-200 transition">Beauty</button>
+      <button data-tab="glasses" class="cat-tab px-3.5 py-1 rounded-full text-[11px] font-semibold text-zinc-200 transition">Glasses &amp; Hats</button>
+      <button data-tab="stickers" class="cat-tab px-3.5 py-1 rounded-full text-[11px] font-semibold text-zinc-200 transition">Stickers</button>
+    </div>
+
+    <!-- Tray: Beauty & Color Presets -->
+    <div id="tab-beauty" class="tab-panel w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-1 justify-start sm:justify-center">
+      <button data-preset="normal" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">Normal</button>
+      <button data-preset="softGlow" class="preset-btn active shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">✨ Soft Glow</button>
+      <button data-preset="goldenHour" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">☀️ Golden Hour</button>
+      <button data-preset="warmAmber" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🌅 Warm Amber</button>
+      <button data-preset="rosePink" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🌷 Rose Pink</button>
+      <button data-preset="dreamyPastel" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🧁 Dreamy Pastel</button>
+      <button data-preset="cyberNeon" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">💜 Cyber Neon</button>
+      <button data-preset="vintageFilm" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🎞️ Vintage Film</button>
+      <button data-preset="coolY2k" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">💿 Cool Y2K</button>
+      <button data-preset="emeraldVibe" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">💚 Emerald</button>
+      <button data-preset="bwChic" class="preset-btn shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🖤 B&amp;W Chic</button>
+    </div>
+
+    <!-- Tray: Glasses & Hats (Multi-Toggle) -->
+    <div id="tab-glasses" class="tab-panel hidden w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-1 justify-start sm:justify-center">
+      <button data-overlay="heartShades" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🩷 Heart Shades</button>
+      <button data-overlay="aviator" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🕶️ Black Aviator</button>
+      <button data-overlay="roundSpecs" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🤓 Round Specs</button>
+      <button data-overlay="crown" class="overlay-btn active shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🦋 Butterfly Crown</button>
+      <button data-overlay="goldCrown" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">👑 Gold Crown</button>
+      <button data-overlay="angelHalo" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">😇 Angel Halo</button>
+      <button data-overlay="devilHorns" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">😈 Devil Horns</button>
+      <button data-overlay="catEars" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🐱 Cat Ears</button>
+      <button data-overlay="bunnyEars" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🐰 Bunny Ears</button>
+    </div>
+
+    <!-- Tray: Face Stickers & Makeup (Multi-Toggle) -->
+    <div id="tab-stickers" class="tab-panel hidden w-full flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-1 justify-start sm:justify-center">
+      <button data-overlay="blush" class="overlay-btn active shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🍑 Blush</button>
+      <button data-overlay="freckles" class="overlay-btn active shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">🌸 Freckles</button>
+      <button data-overlay="starFreckles" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">⭐ Star Freckles</button>
+      <button data-overlay="lipGloss" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">💄 Lip Gloss</button>
+      <button data-overlay="noseHeart" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">💗 Nose Heart</button>
+      <button data-overlay="heartHalo" class="overlay-btn shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">💖 Heart Halo</button>
+      <button data-overlay="sparkles" class="overlay-btn active shrink-0 px-3.5 py-2 rounded-full text-xs font-semibold bg-zinc-900/75 backdrop-blur-xl border border-white/15 active:scale-95 transition">✨ Sparkles</button>
+    </div>
+
+    <!-- Shutter Capture Button -->
+    <button id="captureBtn" title="Take Photo" class="mt-1 flex items-center justify-center w-16 h-16 rounded-full bg-white text-zinc-950 border-4 border-zinc-300/70 shadow-2xl active:scale-90 transition">
+      <div class="w-12 h-12 rounded-full border-2 border-zinc-900/15"></div>
+    </button>
+  </div>
+
+  <script type="module">
+    import { FilesetResolver, FaceLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+    const video = document.getElementById("cameraVideo");
+    const canvas = document.getElementById("outputCanvas");
+    const ctx = canvas.getContext("2d");
+    const statusPill = document.getElementById("statusPill");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const errorCard = document.getElementById("errorCard");
+    const errorMessage = document.getElementById("errorMessage");
+    const retryBtn = document.getElementById("retryBtn");
+    const flipBtn = document.getElementById("flipBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const captureBtn = document.getElementById("captureBtn");
+    const flashOverlay = document.getElementById("flashOverlay");
+
+    const PRESETS = {
+      normal:       { filter: "none", tint: null },
+      softGlow:     { filter: "brightness(1.08) contrast(0.95) saturate(1.12) sepia(0.06)", tint: "rgba(255,228,225,0.06)" },
+      goldenHour:   { filter: "brightness(1.06) contrast(1.06) saturate(1.28) sepia(0.28)", tint: "rgba(251,191,36,0.12)" },
+      warmAmber:    { filter: "brightness(1.04) contrast(1.05) saturate(1.22) sepia(0.24)", tint: "rgba(251,146,60,0.10)" },
+      rosePink:     { filter: "brightness(1.06) contrast(0.97) saturate(1.15) hue-rotate(-8deg)", tint: "rgba(244,114,182,0.12)" },
+      dreamyPastel: { filter: "brightness(1.12) contrast(0.88) saturate(1.18)", tint: "rgba(233,213,255,0.12)" },
+      cyberNeon:    { filter: "brightness(1.05) contrast(1.18) saturate(1.45) hue-rotate(18deg)", tint: "rgba(168,85,247,0.12)" },
+      vintageFilm:  { filter: "brightness(1.03) contrast(0.92) saturate(0.86) sepia(0.32)", tint: "rgba(217,119,6,0.08)" },
+      coolY2k:      { filter: "brightness(1.06) contrast(1.08) saturate(1.16) hue-rotate(8deg)", tint: "rgba(125,211,252,0.10)" },
+      emeraldVibe:  { filter: "brightness(1.04) contrast(1.08) saturate(1.15) hue-rotate(-20deg)", tint: "rgba(52,211,153,0.09)" },
+      bwChic:       { filter: "grayscale(1) contrast(1.22) brightness(1.04)", tint: null }
+    };
+
+    let currentPreset = "softGlow";
+    let facingMode = "user";
+    let activeStream = null;
+    let landmarker = null;
+    let lastVideoTime = -1;
+    let isRunning = false;
+
+    const overlays = {
+      freckles: true,
+      blush: true,
+      crown: true,
+      sparkles: true,
+      heartHalo: false,
+      catEars: false,
+      bunnyEars: false,
+      devilHorns: false,
+      angelHalo: false,
+      goldCrown: false,
+      heartShades: false,
+      aviator: false,
+      roundSpecs: false,
+      starFreckles: false,
+      lipGloss: false,
+      noseHeart: false
+    };
+
+    // Category Tabs
+    const tabButtons = document.querySelectorAll(".cat-tab");
+    const tabPanels = document.querySelectorAll(".tab-panel");
+    tabButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        tabButtons.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const target = "tab-" + btn.dataset.tab;
+        tabPanels.forEach((p) => p.classList.toggle("hidden", p.id !== target));
+      });
+    });
+
+    // Color Preset Selection
+    const presetButtons = document.querySelectorAll(".preset-btn");
+    presetButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        currentPreset = btn.dataset.preset;
+        presetButtons.forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+
+    // Overlay Toggles
+    const overlayButtons = document.querySelectorAll(".overlay-btn");
+    overlayButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.overlay;
+        overlays[key] = !overlays[key];
+        btn.classList.toggle("active", overlays[key]);
+      });
+    });
+
+    // Reset All Filters
+    resetBtn.addEventListener("click", () => {
+      currentPreset = "normal";
+      presetButtons.forEach((b) => b.classList.toggle("active", b.dataset.preset === "normal"));
+      Object.keys(overlays).forEach((k) => { overlays[k] = false; });
+      overlayButtons.forEach((b) => b.classList.remove("active"));
+    });
+
+    function svgToImage(svg) {
+      const img = new Image();
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+      return img;
+    }
+
+    const crownImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 150">
+        <defs>
+          <linearGradient id="wingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#f9a8d4"/><stop offset="50%" stop-color="#fde68a"/><stop offset="100%" stop-color="#fdba74"/>
+          </linearGradient>
+        </defs>
+        <path d="M26,122 Q170,32 314,122" fill="none" stroke="rgba(253,230,138,0.9)" stroke-width="4.5" stroke-linecap="round"/>
+        <g transform="translate(170,56) scale(1.12)">
+          <path d="M0,0 C-18,-28 -48,-18 -40,8 C-34,26 -10,18 0,6 Z" fill="url(#wingGrad)" stroke="#fff" stroke-width="1.8"/>
+          <path d="M0,0 C18,-28 48,-18 40,8 C34,26 10,18 0,6 Z" fill="url(#wingGrad)" stroke="#fff" stroke-width="1.8"/>
+          <ellipse cx="0" cy="6" rx="2.8" ry="12" fill="#fffbeb"/>
+        </g>
+        <g transform="translate(94,82) rotate(-22) scale(0.76)">
+          <path d="M0,0 C-18,-28 -48,-18 -40,8 C-34,26 -10,18 0,6 Z" fill="url(#wingGrad)" stroke="#fff" stroke-width="1.8"/>
+          <path d="M0,0 C18,-28 48,-18 40,8 C34,26 10,18 0,6 Z" fill="url(#wingGrad)" stroke="#fff" stroke-width="1.8"/>
+        </g>
+        <g transform="translate(246,82) rotate(22) scale(0.76)">
+          <path d="M0,0 C-18,-28 -48,-18 -40,8 C-34,26 -10,18 0,6 Z" fill="url(#wingGrad)" stroke="#fff" stroke-width="1.8"/>
+          <path d="M0,0 C18,-28 48,-18 40,8 C34,26 10,18 0,6 Z" fill="url(#wingGrad)" stroke="#fff" stroke-width="1.8"/>
+        </g>
+      </svg>
+    `);
+
+    const goldCrownImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 150">
+        <defs>
+          <linearGradient id="gold" x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop offset="0%" stop-color="#fef08a"/><stop offset="50%" stop-color="#f59e0b"/><stop offset="100%" stop-color="#b45309"/>
+          </linearGradient>
+        </defs>
+        <path d="M35,125 L20,45 L90,82 L150,18 L210,82 L280,45 L265,125 Z" fill="url(#gold)" stroke="#fef9c3" stroke-width="4" stroke-linejoin="round"/>
+        <circle cx="150" cy="88" r="10" fill="#ef4444" stroke="#fff" stroke-width="2"/>
+        <circle cx="90" cy="96" r="7" fill="#3b82f6" stroke="#fff" stroke-width="2"/>
+        <circle cx="210" cy="96" r="7" fill="#3b82f6" stroke="#fff" stroke-width="2"/>
+        <circle cx="150" cy="18" r="8" fill="#fef08a"/>
+        <circle cx="20" cy="45" r="7" fill="#fef08a"/>
+        <circle cx="280" cy="45" r="7" fill="#fef08a"/>
+      </svg>
+    `);
+
+    const catEarsImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 140">
+        <g transform="translate(80, 75) rotate(-14)">
+          <path d="M-48,48 Q-36,-35 0,-56 Q34,-28 44,48 Z" fill="#fdf2f8" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
+          <path d="M-28,36 Q-18,-18 0,-34 Q18,-14 26,36 Z" fill="#f472b6"/>
+        </g>
+        <g transform="translate(240, 75) rotate(14)">
+          <path d="M-44,48 Q-34,-28 0,-56 Q36,-35 48,48 Z" fill="#fdf2f8" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
+          <path d="M-26,36 Q-18,-14 0,-34 Q18,-18 28,36 Z" fill="#f472b6"/>
+        </g>
+      </svg>
+    `);
+
+    const bunnyEarsImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 220">
+        <g transform="translate(92, 120) rotate(-12)">
+          <ellipse cx="0" cy="-20" rx="28" ry="86" fill="#fff" stroke="#f5d0fe" stroke-width="4"/>
+          <ellipse cx="0" cy="-16" rx="14" ry="62" fill="#f9a8d4"/>
+        </g>
+        <g transform="translate(208, 120) rotate(12)">
+          <ellipse cx="0" cy="-20" rx="28" ry="86" fill="#fff" stroke="#f5d0fe" stroke-width="4"/>
+          <ellipse cx="0" cy="-16" rx="14" ry="62" fill="#f9a8d4"/>
+        </g>
+      </svg>
+    `);
+
+    const devilHornsImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 130">
+        <path d="M75,112 C45,82 40,35 58,12 C72,38 92,58 118,92 Z" fill="#e11d48" stroke="#fda4af" stroke-width="3.5" stroke-linejoin="round"/>
+        <path d="M225,112 C255,82 260,35 242,12 C228,38 208,58 182,92 Z" fill="#e11d48" stroke="#fda4af" stroke-width="3.5" stroke-linejoin="round"/>
+      </svg>
+    `);
+
+    const heartShadesImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">
+        <path d="M138,52 Q160,38 182,52" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+        <path d="M88,100 C88,100 30,66 30,36 C30,18 46,8 62,12 C74,15 82,25 88,34 C94,25 102,15 114,12 C130,8 146,18 146,36 C146,66 88,100 88,100 Z"
+              fill="rgba(244,114,182,0.58)" stroke="#fff" stroke-width="5.5" stroke-linejoin="round"/>
+        <path d="M232,100 C232,100 174,66 174,36 C174,18 190,8 206,12 C218,15 226,25 232,34 C238,25 246,15 258,12 C274,8 290,18 290,36 C290,66 232,100 232,100 Z"
+              fill="rgba(192,132,252,0.52)" stroke="#fff" stroke-width="5.5" stroke-linejoin="round"/>
+      </svg>
+    `);
+
+    const aviatorImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 115">
+        <line x1="12" y1="24" x2="308" y2="24" stroke="#eab308" stroke-width="5" stroke-linecap="round"/>
+        <path d="M140,42 Q160,28 180,42" fill="none" stroke="#eab308" stroke-width="5"/>
+        <path d="M28,32 Q28,104 88,102 Q142,100 144,44 Q142,24 86,24 Q30,24 28,32 Z" fill="rgba(15,23,42,0.88)" stroke="#eab308" stroke-width="5"/>
+        <path d="M176,44 Q178,100 232,102 Q292,104 292,32 Q290,24 234,24 Q178,24 176,44 Z" fill="rgba(15,23,42,0.88)" stroke="#eab308" stroke-width="5"/>
+        <path d="M44,40 L74,72" stroke="rgba(255,255,255,0.28)" stroke-width="6" stroke-linecap="round"/>
+        <path d="M192,40 L222,72" stroke="rgba(255,255,255,0.28)" stroke-width="6" stroke-linecap="round"/>
+      </svg>
+    `);
+
+    const roundSpecsImg = svgToImage(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">
+        <path d="M134,58 Q160,40 186,58" fill="none" stroke="#18181b" stroke-width="6"/>
+        <line x1="10" y1="56" x2="42" y2="56" stroke="#18181b" stroke-width="6"/>
+        <line x1="278" y1="56" x2="310" y2="56" stroke="#18181b" stroke-width="6"/>
+        <circle cx="88" cy="60" r="46" fill="rgba(255,255,255,0.12)" stroke="#18181b" stroke-width="7"/>
+        <circle cx="232" cy="60" r="46" fill="rgba(255,255,255,0.12)" stroke="#18181b" stroke-width="7"/>
+      </svg>
+    `);
+
+    function updateStatus(msg, isReady = false) {
+      statusText.textContent = msg;
+      statusDot.classList.toggle("bg-amber-400", !isReady);
+      statusDot.classList.toggle("pulse-dot", !isReady);
+      statusDot.classList.toggle("bg-emerald-400", isReady);
+      statusPill.classList.toggle("opacity-0", isReady);
+      statusPill.classList.toggle("pointer-events-none", isReady);
+    }
+
+    function showError(msg) {
+      errorMessage.textContent = msg;
+      errorCard.classList.remove("hidden");
+      statusPill.classList.add("hidden");
+    }
+
+    function resizeCanvas() {
+      if (video.videoWidth && video.videoHeight) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+      }
+    }
+    window.addEventListener("resize", resizeCanvas);
+
+    async function startCamera() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Camera requires HTTPS in Chrome/Safari/WebView.");
+      }
+      if (activeStream) activeStream.getTracks().forEach((t) => t.stop());
+      activeStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode, width: { ideal: 720 }, height: { ideal: 1280 } },
+        audio: false
+      });
+      video.srcObject = activeStream;
+      await video.play();
+      resizeCanvas();
+      canvas.classList.toggle("mirror-x", facingMode === "user");
+    }
+
+    async function loadFaceLandmarker() {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+      landmarker = await FaceLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+          delegate: "GPU"
+        },
+        runningMode: "VIDEO",
+        numFaces: 1
+      });
+    }
+
+    flipBtn.addEventListener("click", async () => {
+      facingMode = facingMode === "user" ? "environment" : "user";
+      updateStatus("Switching camera...");
+      try {
+        await startCamera();
+        updateStatus("Ready", true);
+      } catch (err) {
+        showError(err.message || "Could not switch camera.");
+      }
+    });
+
+    captureBtn.addEventListener("click", () => {
+      if (!canvas.width || !canvas.height) return;
+      flashOverlay.classList.remove("flash-active");
+      void flashOverlay.offsetWidth;
+      flashOverlay.classList.add("flash-active");
+
+      const snap = document.createElement("canvas");
+      snap.width = canvas.width;
+      snap.height = canvas.height;
+      const sctx = snap.getContext("2d");
+      if (facingMode === "user") {
+        sctx.translate(snap.width, 0);
+        sctx.scale(-1, 1);
+      }
+      sctx.drawImage(canvas, 0, 0);
+
+      const link = document.createElement("a");
+      link.download = `ar-filter-${Date.now()}.png`;
+      link.href = snap.toDataURL("image/png");
+      link.click();
+    });
+
+    function getFaceMetrics(lm) {
+      const w = canvas.width, h = canvas.height;
+      const forehead = lm[10], leftEye = lm[33], rightEye = lm[263];
+      const dx = (rightEye.x - leftEye.x) * w;
+      const dy = (rightEye.y - leftEye.y) * h;
+      return {
+        w, h, forehead,
+        eyeDist: Math.hypot(dx, dy),
+        angle: Math.atan2(dy, dx),
+        eyeMidX: ((leftEye.x + rightEye.x) / 2) * w,
+        eyeMidY: ((leftEye.y + rightEye.y) / 2) * h
+      };
+    }
+
+    function drawImageOnHead(img, m, yOffsetFactor, widthFactor, aspect) {
+      if (!img.complete) return;
+      const cx = m.forehead.x * m.w;
+      const cy = m.forehead.y * m.h - m.eyeDist * yOffsetFactor;
+      const iw = m.eyeDist * widthFactor;
+      const ih = iw * aspect;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(m.angle);
+      ctx.drawImage(img, -iw / 2, -ih / 2, iw, ih);
+      ctx.restore();
+    }
+
+    function drawGlasses(img, m, widthFactor, aspect, yShift = 0.04) {
+      if (!img.complete) return;
+      const sw = m.eyeDist * widthFactor;
+      const sh = sw * aspect;
+      ctx.save();
+      ctx.translate(m.eyeMidX, m.eyeMidY + m.eyeDist * yShift);
+      ctx.rotate(m.angle);
+      ctx.drawImage(img, -sw / 2, -sh / 2, sw, sh);
+      ctx.restore();
+    }
+
+    function drawBlush(lm, m) {
+      const r = m.eyeDist * 0.44;
+      [{ p: lm[118], r, a: 0.28 }, { p: lm[347], r, a: 0.28 }, { p: lm[4], r: r * 0.42, a: 0.24 }].forEach((pt) => {
+        const x = pt.p.x * m.w, y = pt.p.y * m.h;
+        const g = ctx.createRadialGradient(x, y, 0, x, y, pt.r);
+        g.addColorStop(0, `rgba(255,118,152,${pt.a})`);
+        g.addColorStop(1, "rgba(255,118,152,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(x, y, pt.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    function drawFreckles(lm, m) {
+      const s = m.w / 480;
+      const pts = [
+        [lm[6], 0, 0, 1.7], [lm[6], -0.014, 0.009, 1.5], [lm[6], 0.014, 0.011, 1.6],
+        [lm[118], 0, 0, 1.9], [lm[118], -0.019, 0.01, 1.6], [lm[118], 0.021, -0.007, 1.4],
+        [lm[347], 0, 0, 1.9], [lm[347], 0.019, 0.01, 1.6], [lm[347], -0.021, -0.007, 1.4]
+      ];
+      ctx.save();
+      ctx.fillStyle = "rgba(128,72,46,0.5)";
+      for (const [base, ox, oy, r] of pts) {
+        ctx.beginPath();
+        ctx.arc((base.x + ox) * m.w, (base.y + oy) * m.h, r * s, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawStarFreckles(lm, m) {
+      const pts = [
+        [lm[118], -0.01, 0], [lm[118], 0.02, 0.015], [lm[347], 0.01, 0], [lm[347], -0.02, 0.015]
+      ];
+      ctx.save();
+      ctx.fillStyle = "#fde047";
+      ctx.shadowColor = "#f59e0b";
+      ctx.shadowBlur = 8;
+      for (const [b, ox, oy] of pts) {
+        const x = (b.x + ox) * m.w, y = (b.y + oy) * m.h, r = m.eyeDist * 0.065;
+        ctx.beginPath();
+        ctx.moveTo(x, y - r);
+        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.quadraticCurveTo(x, y, x, y + r);
+        ctx.quadraticCurveTo(x, y, x - r, y);
+        ctx.quadraticCurveTo(x, y, x, y - r);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawLipGloss(lm, m) {
+      const lip = lm[13], lipLow = lm[14], left = lm[61], right = lm[291];
+      const cx = ((left.x + right.x) / 2) * m.w;
+      const cy = ((lip.y + lipLow.y) / 2) * m.h;
+      const rw = Math.hypot((right.x - left.x) * m.w, (right.y - left.y) * m.h) * 0.48;
+      const rh = m.eyeDist * 0.16;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(m.angle);
+      const g = ctx.createRadialGradient(0, 0, 2, 0, 0, rw);
+      g.addColorStop(0, "rgba(244,63,94,0.45)");
+      g.addColorStop(1, "rgba(244,63,94,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rw, rh, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawNoseHeart(lm, m) {
+      const n = lm[4];
+      const x = n.x * m.w, y = n.y * m.h;
+      const s = m.eyeDist / 120;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(m.angle);
+      ctx.scale(s, s);
+      ctx.fillStyle = "#f472b6";
+      ctx.beginPath();
+      ctx.moveTo(0, 6);
+      ctx.bezierCurveTo(-12, -4, -12, -14, 0, -7);
+      ctx.bezierCurveTo(12, -14, 12, -4, 0, 6);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawAngelHalo(m, timeSec) {
+      const cx = m.forehead.x * m.w;
+      const cy = m.forehead.y * m.h - m.eyeDist * 0.72 + Math.sin(timeSec * 3) * 4;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(m.angle);
+      ctx.strokeStyle = "#fef08a";
+      ctx.shadowColor = "#fde047";
+      ctx.shadowBlur = 18;
+      ctx.lineWidth = Math.max(4, m.eyeDist * 0.05);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, m.eyeDist * 0.72, m.eyeDist * 0.19, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function drawHeartHalo(m, timeSec) {
+      const cx = m.forehead.x * m.w;
+      const cy = m.forehead.y * m.h - m.eyeDist * 0.62;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(m.angle);
+      for (let i = 0; i < 7; i++) {
+        const a = (i / 7) * Math.PI * 2 + timeSec * 1.1;
+        const hx = Math.cos(a) * m.eyeDist * 0.95;
+        const hy = Math.sin(a) * m.eyeDist * 0.24 + Math.sin(timeSec * 3 + i) * 3;
+        const sc = (m.eyeDist / 160) * (0.75 + 0.35 * ((Math.sin(a) + 1) / 2));
+        ctx.save();
+        ctx.translate(hx, hy);
+        ctx.scale(sc, sc);
+        ctx.fillStyle = "rgba(255,110,178,0.92)";
+        ctx.shadowColor = "rgba(255,110,178,0.85)";
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.moveTo(0, 5);
+        ctx.bezierCurveTo(-12, -4, -12, -16, 0, -9);
+        ctx.bezierCurveTo(12, -16, 12, -4, 0, 5);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function drawSparkles(m, timeSec) {
+      const offsets = [
+        [-1.15, -0.75, 1.0, 0.2], [1.18, -0.68, 0.9, 1.4],
+        [-1.28, 0.15, 0.75, 2.5], [1.26, 0.22, 0.85, 3.7],
+        [-0.55, -1.12, 0.7, 4.8], [0.62, -1.08, 0.8, 5.5]
+      ];
+      ctx.save();
+      for (const [ox, oy, s, p] of offsets) {
+        const pulse = 0.45 + 0.55 * Math.sin(timeSec * 3.8 + p);
+        const x = m.eyeMidX + ox * m.eyeDist;
+        const y = m.eyeMidY + oy * m.eyeDist + Math.sin(timeSec * 2 + p) * 4;
+        const r = m.eyeDist * 0.11 * s * pulse;
+        ctx.fillStyle = `rgba(255,255,240,${0.4 + pulse * 0.6})`;
+        ctx.shadowColor = "rgba(253,224,71,0.9)";
+        ctx.shadowBlur = 10;
+        ctx.beginPath();
+        ctx.moveTo(x, y - r);
+        ctx.quadraticCurveTo(x, y, x + r, y);
+        ctx.quadraticCurveTo(x, y, x, y + r);
+        ctx.quadraticCurveTo(x, y, x - r, y);
+        ctx.quadraticCurveTo(x, y, x, y - r);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function renderLoop(nowMs) {
+      if (!isRunning) return;
+      if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+        const t = nowMs * 0.001;
+        const preset = PRESETS[currentPreset] || PRESETS.normal;
+
+        ctx.save();
+        ctx.filter = preset.filter;
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.restore();
+
+        if (preset.tint) {
+          ctx.fillStyle = preset.tint;
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+
+        if (landmarker) {
+          const res = landmarker.detectForVideo(video, nowMs);
+          if (res.faceLandmarks?.length > 0) {
+            const lm = res.faceLandmarks[0];
+            const m = getFaceMetrics(lm);
+
+            if (overlays.blush) drawBlush(lm, m);
+            if (overlays.freckles) drawFreckles(lm, m);
+            if (overlays.starFreckles) drawStarFreckles(lm, m);
+            if (overlays.lipGloss) drawLipGloss(lm, m);
+            if (overlays.noseHeart) drawNoseHeart(lm, m);
+            if (overlays.heartShades) drawGlasses(heartShadesImg, m, 1.98, 120 / 320);
+            if (overlays.aviator) drawGlasses(aviatorImg, m, 2.05, 115 / 320);
+            if (overlays.roundSpecs) drawGlasses(roundSpecsImg, m, 1.95, 120 / 320, 0.02);
+            if (overlays.catEars) drawImageOnHead(catEarsImg, m, 0.38, 2.15, 140 / 320);
+            if (overlays.bunnyEars) drawImageOnHead(bunnyEarsImg, m, 0.72, 2.0, 220 / 300);
+            if (overlays.devilHorns) drawImageOnHead(devilHornsImg, m, 0.45, 1.95, 130 / 300);
+            if (overlays.goldCrown) drawImageOnHead(goldCrownImg, m, 0.56, 1.85, 150 / 300);
+            if (overlays.crown) drawImageOnHead(crownImg, m, 0.44, 2.2, 150 / 340);
+            if (overlays.angelHalo) drawAngelHalo(m, t);
+            if (overlays.heartHalo) drawHeartHalo(m, t);
+            if (overlays.sparkles) drawSparkles(m, t);
+          }
+        }
+      }
+      requestAnimationFrame(renderLoop);
+    }
+
+    async function initApp() {
+      errorCard.classList.add("hidden");
+      statusPill.classList.remove("hidden");
+      try {
+        updateStatus("Starting camera...");
+        await startCamera();
+        updateStatus("Loading AI model...");
+        await loadFaceLandmarker();
+        updateStatus("Ready", true);
+        isRunning = true;
+        requestAnimationFrame(renderLoop);
+      } catch (err) {
+        console.error(err);
+        showError(err.name === "NotAllowedError"
+          ? "Camera permission denied. Please allow access and tap Try Again."
+          : err.message || "Unable to start camera.");
+      }
+    }
+
+    retryBtn.addEventListener("click", initApp);
+    window.addEventListener("load", initApp);
+  </script>
+</body>
+</html>
